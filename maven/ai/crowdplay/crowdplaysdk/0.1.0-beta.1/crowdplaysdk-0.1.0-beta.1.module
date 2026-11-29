@@ -1,0 +1,104 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "ai.crowdplay",
+    "module": "crowdplaysdk",
+    "version": "0.1.0-beta.1",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.8.2"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-android",
+          "version": {
+            "requires": "1.8.1"
+          }
+        },
+        {
+          "group": "io.livekit",
+          "module": "livekit-android",
+          "version": {
+            "requires": "2.30.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "crowdplaysdk-0.1.0-beta.1.aar",
+          "url": "crowdplaysdk-0.1.0-beta.1.aar",
+          "size": 390605,
+          "sha512": "da547c66c68d9b159744d151257552d4eb114fa913864328a58118390c4ca54834a7c103c40daacf065a7ee650632923cd7548b4e86d5e710871f06c153b09eb",
+          "sha256": "b673f2bddf54c8f39a6be395765b0c3e60b3054c77f42940cb6b14de9602acf5",
+          "sha1": "166c94318ee7a362044be1d836c168a397966447",
+          "md5": "5e42030fc216cf37c0626b828aeb6e18"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-android",
+          "version": {
+            "requires": "1.8.1"
+          }
+        },
+        {
+          "group": "io.livekit",
+          "module": "livekit-android",
+          "version": {
+            "requires": "2.30.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "crowdplaysdk-0.1.0-beta.1.aar",
+          "url": "crowdplaysdk-0.1.0-beta.1.aar",
+          "size": 390605,
+          "sha512": "da547c66c68d9b159744d151257552d4eb114fa913864328a58118390c4ca54834a7c103c40daacf065a7ee650632923cd7548b4e86d5e710871f06c153b09eb",
+          "sha256": "b673f2bddf54c8f39a6be395765b0c3e60b3054c77f42940cb6b14de9602acf5",
+          "sha1": "166c94318ee7a362044be1d836c168a397966447",
+          "md5": "5e42030fc216cf37c0626b828aeb6e18"
+        }
+      ]
+    }
+  ]
+}

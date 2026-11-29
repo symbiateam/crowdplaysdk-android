@@ -1,0 +1,1025 @@
+# CrowdPlay SDK for Android
+
+> Kotlin library for Android 10 and newer (API 29+). It adds LiveKit video and voice calls to an app and records each participant's own microphone and camera LOCALLY on their phone while the call runs: audio as uncompressed 48 kHz mono WAV in a 24-bit container, raw (the call's echo cancelling and noise suppression never touch the recording), and video at 1920x1080, 30 fps, HEVC at about 14 Mbps. The files upload during and after the call and CrowdPlay's server delivers time-aligned tracks. The app uses about five SDK functions; capture, clock sync, consent evidence, upload, retry and crash recovery happen inside the SDK.
+
+This file is the complete integration contract for an AI coding agent. Follow it exactly. When this file and your instincts disagree, this file wins.
+
+Status: beta (`0.1.0-beta.1`). Tested on one phone model so far (Galaxy A17, Android 16). The React Native package `crowdplaysdk` does not include Android yet.
+
+## The mental model (read first)
+
+Two media paths run at once and must never be confused:
+
+- PATH A, the live call: LiveKit/WebRTC streams compressed audio and video between participants so they can talk. Low quality on purpose (default 640x360 at 24 fps, 500 kbps video, 32 kbps audio). Nothing from this path is kept.
+- PATH B, the recording: each phone records ITS OWN microphone and camera, writes the files to local storage and uploads them. This is the product. Network quality, call quality settings and other participants do not affect it.
+
+Consequences an agent must internalize:
+
+- A bad network makes the CALL ugly. The RECORDING is not affected.
+- Each phone records only its own participant. A 3-person call produces 3 uploads that CrowdPlay's server aligns into one session.
+- Recording starts by itself at the end of `join()` and stops in `leave()`. There is no record button to build.
+- The SDK is the only owner of the microphone and the camera during a call. It opens the microphone once, records it raw, and feeds the same samples to the call. Echo cancelling, noise suppression and gain control are applied in software to the call's copy only. LiveKit never opens the microphone or the camera itself, and the app must not either (rule 3).
+
+## The HOST APP is the product, not recording
+
+The builder came to you with an app idea (a tutoring app, a language exchange app, a remote interview tool). Build THAT app. The SDK records its calls in the background, disclosed to participants through the required consent screen and a REC indicator. Recording is infrastructure, not identity:
+
+- The app's name, description, onboarding and screens are about the builder's idea. Never name or describe the app around recording.
+- Recording appears in the UI in exactly three places: the consent screen before joining (required), a small REC indicator during the call, and join and leave.
+- Voice AI apps add ONE more surface: the AI participant's visual (see "The voice AI").
+- Do NOT build: upload progress screens, diagnostics or doctor screens, SDK settings pages, recording libraries or playback. Uploads run by themselves, also during the call. `doctor()` is a development check you run yourself, not a screen.
+- After `leave()`, show at most one quiet line ("finishing up") while `engine.uploads` still has an entry that is not complete. Build a dedicated upload screen only when the builder asks for one.
+- If the builder's instruction mentions only "video calls", still use this SDK exactly as specified here, consent included. Consent is the one recording-related screen that must never be minimized away.
+
+## Hard rules (violations corrupt recordings or break builds)
+
+1. `ai.crowdplay:crowdplaysdk` is the ONLY CrowdPlay or LiveKit dependency you add. It brings LiveKit Android 2.30.0 and re-exports it. NEVER add, pin or update `io.livekit:livekit-android`, `io.livekit:livekit-android-compose-components`, or any WebRTC artifact: a second copy or another version breaks the build or, worse, the recording. You DO write `import io.livekit.android...` lines for LiveKit's `Room`, track and renderer types; they resolve through the SDK.
+2. NEVER create your own LiveKit room. Do not call `LiveKit.create`, `room.connect`, `room.disconnect` or `room.release`, and do not publish, mute or enable tracks through LiveKit (`room.localParticipant.setMicrophoneEnabled`, `room.localParticipant.setCameraEnabled`, `publishVideoTrack`). Use `engine.room` to READ the room (participants, tracks, events, data messages) and use the engine's own functions to join, leave, mute and switch the camera off or on. A mute done through LiveKit does not reach the recording.
+3. The SDK is the ONLY owner of the microphone and the camera during a call. NEVER open the microphone yourself during a call: no `AudioRecord`, no `MediaRecorder`, no `SpeechRecognizer`. Android gives the microphone to one client at full quality; a second one silences or degrades the recording. NEVER write Camera2 or CameraX code either, and never change `AudioManager.mode`.
+4. NEVER skip, fake or auto-dismiss consent. `join()` needs a `ConsentRecord`, and the person must actually SEE the consent text and tick the box before you make one. Building a `ConsentRecord` without showing `CrowdPlayConsent.TEXT` creates false legal evidence.
+5. Ask for the runtime permissions BEFORE `join()`: `RECORD_AUDIO`, `CAMERA` (not in an `audioOnly` app) and, on Android 13 and newer, `POST_NOTIFICATIONS`. Without the microphone permission `join()` fails. Without the camera permission the call and the recording are audio only, with no error (`engine.videoUnavailableReason` says why). Without the notification permission the call still records; the notification is not visible.
+6. ONE `CallEngine` for the whole app. Keep it in the `Application` class, so it outlives every screen (a ViewModel is allowed, but an Activity's ViewModel is cleared when the Activity finishes, call or no call). A second engine cannot join while the first is in a call.
+7. Call `join()` only while the app is ON SCREEN and the phone is unlocked. Android gives the microphone and the camera only to an app on screen: a call joined from the background or behind the lock screen would connect and record silence, so `join()` refuses with `Phase.Failed`. Once a call has started on screen it keeps recording in the background and with the screen off.
+8. Test on a REAL phone. An emulator can check the setup, but its microphone and camera are not a phone's.
+
+## Integration procedure
+
+### Step 1: Gradle
+
+`settings.gradle.kts` (all four repositories are required; LiveKit's audio routing helper is published only on JitPack):
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven("https://jitpack.io")
+        maven("https://raw.githubusercontent.com/symbiateam/crowdplaysdk-android/main/maven")
+    }
+}
+```
+
+`app/build.gradle.kts`:
+
+```kotlin
+android {
+    compileSdk = 34          // 34 or newer
+    defaultConfig {
+        minSdk = 29          // 29 or newer: the SDK does not run on older Android
+    }
+}
+
+dependencies {
+    implementation("ai.crowdplay:crowdplaysdk:0.1.0-beta.1")
+}
+```
+
+In a Groovy build (`settings.gradle`, `build.gradle`) the same lines are `maven { url 'https://jitpack.io' }`, `maven { url 'https://raw.githubusercontent.com/symbiateam/crowdplaysdk-android/main/maven' }` and `implementation 'ai.crowdplay:crowdplaysdk:0.1.0-beta.1'`. If the project lists its repositories somewhere else (an older `allprojects { repositories { } }` block), add the two `maven` lines there.
+
+Requirements: Android 10 (API 29) or newer, `compileSdk` 34 or newer, Kotlin 2.0 or newer. The SDK's AAR carries its own R8 rules; you add none. The AAR is compiled with its internal classes renamed (`ai.crowdplay.sdk.internal.d0`), so do not try to call into `ai.crowdplay.sdk.internal`; a stack trace through the SDK shows those short names, and the CrowdPlay team can read it back from the trace and `CrowdPlay.VERSION`.
+
+The SDK brings LiveKit, coroutines and the Kotlin standard library. It does NOT bring AndroidX UI libraries. The samples below use ones every Android Studio template already has: `androidx.activity` (`ComponentActivity`, `registerForActivityResult`), `androidx.lifecycle:lifecycle-runtime-ktx` (`lifecycleScope`, `repeatOnLifecycle`) and, for the Compose samples, Jetpack Compose with `androidx.activity:activity-compose`.
+
+### Step 2: manifest and permissions
+
+Add nothing to the manifest for the SDK. Its own manifest merges into the app's. What it declares:
+
+- Permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `CAMERA`, `MODIFY_AUDIO_SETTINGS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_CAMERA`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED` (so the upload job is kept when the phone restarts; a recording that was not sent yet then uploads without the app being opened).
+- Features: `android.hardware.microphone` (required, so Google Play offers the app only to devices with a microphone) and `android.hardware.camera.any` (not required).
+- Components: the consent screen (`CrowdPlayConsentActivity`, not exported), the call's foreground service (types microphone and camera, not exported) and the upload job service (bound only by the system).
+
+Do not remove any of them with `tools:node="remove"`. LiveKit's own libraries add what they declare as well (for example `BLUETOOTH` up to Android 11).
+
+What the SDK's manifest REMOVES from the merged manifest: LiveKit's screen-capture service (`io.livekit.android.room.track.screencapture.ScreenCaptureService`) and the `FOREGROUND_SERVICE_MEDIA_PROJECTION` permission. The SDK never shares the screen, and the Play Console asks about every foreground-service type an app declares. An app that uses LiveKit's screen sharing must declare both again in its OWN manifest, as LiveKit declares them. The app's own declarations stay in the merged manifest; no `tools:` attribute is needed:
+
+```xml
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+<application ...>
+    <service
+        android:name="io.livekit.android.room.track.screencapture.ScreenCaptureService"
+        android:enabled="true"
+        android:foregroundServiceType="mediaProjection"
+        android:stopWithTask="true" />
+</application>
+```
+
+Screen sharing is not part of this SDK and a shared screen is not recorded. Add these entries only when the builder asks for screen sharing.
+
+The only manifest line every app writes is the `Application` class of step 3:
+
+```xml
+<application android:name=".MyApp" ...>
+```
+
+Runtime permissions to request before joining. This function is part of `MainActivity.kt` in "The complete minimal app"; define it once:
+
+```kotlin
+/** What to ask for before a call. Leave CAMERA out in an audioOnly app. */
+fun callPermissions(): Array<String> = buildList {
+    add(Manifest.permission.RECORD_AUDIO)
+    add(Manifest.permission.CAMERA)
+    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+}.toTypedArray()
+```
+
+### Step 3: configure at launch, one engine, one long-lived scope
+
+```kotlin
+package com.example.myapp
+
+import android.app.Application
+import ai.crowdplay.sdk.CallEngine
+import ai.crowdplay.sdk.CrowdPlay
+import ai.crowdplay.sdk.CrowdPlayConfiguration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+class MyApp : Application() {
+    /** One engine for the whole app. */
+    val engine: CallEngine by lazy { CallEngine(this) }
+
+    /** Lives as long as the app, so a join or a leave can be launched from any screen at any time. */
+    val callScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onCreate() {
+        super.onCreate()
+        CrowdPlay.configure(
+            this,
+            CrowdPlayConfiguration(
+                serverUrl = "https://dashboard.crowdplay.ai",
+                appKey = "liva_pk_...", // the builder's app key from the CrowdPlay dashboard
+            ),
+        )
+    }
+}
+```
+
+`configure()` goes in `Application.onCreate`, not in an Activity: it also resumes uploads that an earlier run of the app left unfinished. Call it once, before any other SDK use. It throws `IllegalArgumentException` when `serverUrl` is not an `https` URL or `appKey` is blank, so never ship a placeholder key.
+
+`CrowdPlayConfiguration` fields. Only `serverUrl` and `appKey` are required; change the others only when the builder asks:
+
+```kotlin
+CrowdPlayConfiguration(
+    serverUrl = "https://dashboard.crowdplay.ai",
+    appKey = "liva_pk_...",
+    audioOnly = false,                 // true: voice-only app. The camera is never opened, no camera permission is needed
+    uploadsEnabled = true,             // false: recordings stay on the phone (development only)
+    deleteAfterUpload = true,          // each file is deleted from the phone once the server has confirmed it
+    videoUploadsOnCellular = false,    // video waits for Wi-Fi unless true; audio and manifests upload on any network
+    uploadDuringCall = true,           // finished segments upload during the call, one at a time, paused while the connection is poor
+    requiredFreeDiskBytes = 8L * 1024 * 1024 * 1024,   // what doctor() asks for; join() never refuses for storage
+    callQuality = CallQuality(),       // PATH A only, see below
+    otherAudio = OtherAudio.INTERRUPT, // other apps' audio during a call: INTERRUPT, MIX or MIX_DUCKED
+    notificationTitle = "Call in progress",     // the notification Android requires during a call
+    notificationText = "Recording this call",
+    notificationIconRes = 0,           // a small-icon drawable resource of the app (R.drawable...); 0 uses a system microphone icon
+    notificationChannelName = "Calls", // the notification channel's name, as the phone's settings show it
+)
+```
+
+Tapping the call notification reopens the app (its launcher activity).
+
+`CallQuality(videoWidth = 640, videoHeight = 360, videoFps = 24, videoBitrate = 500_000, audioBitrate = 32_000)` sets how the LIVE CALL looks and sounds. The recording is never affected. Values are clamped: width 160 to 1280, height 90 to 720 (odd sizes are rounded down to even), fps 10 to 30, video bitrate 100,000 to 2,500,000, audio bitrate 16,000 to 128,000. Raising them costs uplink and heat that long recordings need; leave the defaults unless the builder wants a better live picture.
+
+### Step 4: consent, then join
+
+Consent is mandatory and the API enforces it: `join()` takes a `ConsentRecord`. Two ways to get one.
+
+A. The SDK's consent screen (recommended). It is an Activity: start it for a result and read the result with `CrowdPlayConsent.recordFrom`. `registerForActivityResult` needs a `ComponentActivity` (`AppCompatActivity` is one):
+
+```kotlin
+private val consentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+    val consent = CrowdPlayConsent.recordFrom(result.resultCode, result.data)   // null when the person backed out
+    if (consent != null) app.callScope.launch { app.engine.join(displayName, roomCode, consent) }
+}
+
+// When the person taps Join (permissions already granted):
+consentLauncher.launch(CrowdPlayConsent.intent(this))
+```
+
+The screen shows a title, a button that opens the Terms of Use and Privacy Notice, an unticked checkbox with `CrowdPlayConsent.TEXT` and a Continue button that works only once the box is ticked. The record's time is the moment the box was ticked.
+
+B. Your own consent screen. It MUST show `CrowdPlayConsent.TEXT` exactly, beside a checkbox that starts unticked, with a link to `CrowdPlayConsent.TERMS_URL`. At the moment the person ticks the box and continues, make the record. The date is required and has no default: it is the time the person agreed, so never make the record ahead of time:
+
+```kotlin
+val consent = ConsentRecord(Date())
+```
+
+Then join:
+
+```kotlin
+app.callScope.launch { app.engine.join(displayName, roomCode, consent) }
+```
+
+What `join()` does and does not do:
+
+- It connects the call, publishes the microphone (and the camera unless the app is audio only) and starts the recording. It returns when the call is up and the recording has started or failed to start.
+- It does NOT throw when the call fails. Read `engine.phase` afterwards: `Connected`, or `Failed(message)`. It throws `IllegalStateException` only when `CrowdPlay.configure` was never called.
+- Calling `join()` while a call is connecting or connected does nothing.
+- It refuses to start, with `Phase.Failed` and no call, in these cases, checked in this order:
+
+| `Phase.Failed` message starts with | cause |
+|---|---|
+| `room code is required` | the cleaned room code holds no letter or digit |
+| `room code is too long` | the cleaned room code is longer than 64 characters |
+| `microphone permission is not granted` | `RECORD_AUDIO` was not granted (rule 5) |
+| `the app is not on screen` | the app is in the background or the phone is locked (rule 7) |
+| `another call is already running in this app` | a second `CallEngine` is in a call (rule 6) |
+
+- When the call is up but the recording could not start, `phase` is `Connected`, `isRecording` is false and `recordingStartError` holds the reason. This person is NOT being recorded: show it, and offer a button that calls `engine.retryRecording()`.
+- The same state can come later in a call: when the phone's storage refuses a write, the recording ends there, `isRecording` turns false and `recordingStartError` says so, while the call goes on. A recording started again with `retryRecording()` after the first one was stopped mid-call (storage, a write failure) is audio only: video does not restart inside the same call, and `videoUnavailableReason` says so. Leave and join again for video.
+- When a video app's call has no video, `videoUnavailableReason` holds the reason and the call and the recording are audio only.
+
+`retryRecording()` is a suspend function. It tries to start the recording again while the call stays up, and returns when the attempt has ended: read `isRecording` and `recordingStartError` afterwards. It does nothing when a recording is running or no call is connected.
+
+`join()`, `leave()` and `retryRecording()` cannot be cut short. They run on the engine's own coroutine scope. When the coroutine that called one of them is cancelled (a ViewModel cleared, a screen rotated or closed), the caller gets the usual `CancellationException` at that call and the code after it does not run, but the join, the leave or the retry itself still runs to its end inside the engine. A cancelled caller cannot leave a call half joined or half left. Two consequences:
+
+- A join whose screen has gone still ends `Connected` and recording. Observe `engine.phase` from wherever the app is and call `leave()` to end the call.
+- Any scope may launch them. A scope that is ALREADY cancelled launches nothing (for example `lifecycleScope` inside `onDestroy`), so the samples launch them from `app.callScope`, which lives as long as the app.
+
+`leave()` while a join is in progress stops that join at its next step. What the join had set up is taken down, `join()` returns normally and the phase ends `Idle`, not `Failed`. `leave()` returns when that is done. If the recording had already started, it is closed and uploaded like any other.
+
+`roomCode` is any text the participants share, like a meeting id. Everyone who joins with the same code through the same app (the same app key) lands in the same call and the same aligned session. Codes are scoped per app on the server, so another builder's users typing the same code never land in your call. The SDK cleans the code first: it trims it, turns every run of characters other than `A-Z`, `a-z`, `0-9`, `.`, `_` and `-` into one `-`, and drops dashes at the ends. Codes typed with stray spaces are fine, and `my room` and `my-room` are the same room. The cleaned code must hold at least one letter or digit (A to Z, a to z, 0 to 9: a code written only in another script is refused) and at most 64 characters. Otherwise `join()` ends in `Phase.Failed` (table above).
+
+`displayName` is the participant's name in the call and names their track in the session. The track name is the display name with everything but the letters A to Z, a to z and digits removed (`Ada L.` becomes `AdaL`). Two cases keep recordings apart:
+
+- The same name on two phones: a phone that joins a call where a participant with the same track name is already present records under the name plus the last four characters of its own LiveKit identity (for example `AdaC3D4`).
+- The same name, one after the other: this only works while both are in the call. If one phone leaves and a DIFFERENT phone then joins the same call with the same display name, the second recording goes into the same folder on the server and replaces the first one's files. Give each person in a call their own display name (a name the app makes unique, such as a first name plus a short number, is enough).
+- Leave and rejoin: someone who leaves and joins the same call again from the same phone is recorded as `name2`, then `name3`, so nothing is overwritten.
+
+The name `agent` belongs to the voice AI. A person who uses it is recorded as `agentuser`, and `isVoiceAgent` takes a participant named exactly `agent` for the AI, so do not let a person use that name.
+
+Tip: call `CrowdPlay.warmUp()` when the join screen appears. It wakes the server so joining is faster. It never throws.
+
+### Step 5: build the call UI from engine state
+
+Every state below is a `StateFlow`, except `captions` and `agentToolCalls`, which are `SharedFlow`s. Collect them (`collectAsState()` in Compose, `repeatOnLifecycle` with Views):
+
+```kotlin
+engine.phase                // CallEngine.Phase: Idle, Connecting, Connected, Failed(message)
+engine.isRecording          // true while this participant is being recorded
+engine.recordingStartError  // String?. NON-NULL MEANS THIS PERSON IS NOT BEING RECORDED. Show it and offer retryRecording()
+engine.videoUnavailableReason // String?. Non-null: this call and its recording have no video, and why
+engine.isMicMuted
+engine.isCameraEnabled      // true while the camera is on for the call and the recording
+engine.storageWarning       // String?. Non-null: storage ran low, video stopped or the recording did
+engine.headphonesConnected  // false: the loudspeaker is in use; recommend headphones
+engine.currentOutputName    // the headphones' name, or "Speaker"
+engine.lastRecordingSummary // String?. One line about the last recording
+engine.uploads              // List<UploadProgress>: every recording still uploading
+engine.room                 // io.livekit.android.room.Room? The LiveKit room while a call is up, else null
+engine.latestCaption        // voice AI apps: the newest caption
+engine.latestAgentToolCall  // voice AI apps: the newest tool call
+engine.captions             // voice AI apps: SharedFlow of every caption as it arrives
+engine.agentToolCalls       // voice AI apps: SharedFlow of every tool call as it arrives
+```
+
+`Phase.Failed` is where a refused or failed join ends, and also where a call ends when the server or the network ends it ("The call ended (...)"). In that second case the recording up to that moment is already closed and uploading. From `Failed`, `join()` starts a new call and `leave()` returns the engine to `Idle`.
+
+`videoUnavailableReason` is set during `join()` in a video app, for two causes: the camera permission is not granted, or the phone could not set up the camera or a video encoder. It is always null in an `audioOnly` app. It does not report video that stopped later for storage (`storageWarning`) or a camera the person switched off (`isCameraEnabled`).
+
+`isCameraEnabled` is false in an `audioOnly` app, in a call without video and after `toggleCamera()` switched the camera off.
+
+REC indicator: show it while `engine.isRecording` is true. For more detail poll `engine.recordingSnapshot()` about once a second. It returns null when nothing is recording, else `seconds`, `segmentsClosed`, `droppedSamples`, `inputLevelDbfs`, `inputSilent` (the microphone has delivered exact silence for 2 seconds or more while unmuted: a dead input), `audioStalled` (the recorder's writer has not run for 5 seconds or more), `fullScaleSamples` (clipping), `runs` and `isVideoRecording`. Surface `inputSilent` and `audioStalled` as visible warnings. A stall can pass. After a failed write to storage it does not: the recording ends there and keeps what was written before.
+
+Remote video uses LiveKit's own API through `engine.room`. Three facts decide the code:
+
+- `engine.room` holds a NEW `Room` for every call. Never keep a `Room` across calls.
+- A renderer (`io.livekit.android.renderer.TextureViewRenderer` or `SurfaceViewRenderer`) must be initialised by the room with `room.initVideoRenderer(view)` before `videoTrack.addRenderer(view)`, and cleaned up with `videoTrack.removeRenderer(view)` and `view.release()`.
+- A remote person's track is null until it is subscribed. Observe `participant::videoTrackPublications.flow` (it emits again when the track arrives) instead of reading it once.
+
+The complete Compose and Views code is in "The complete minimal app" below. Copy it.
+
+Self view: the local camera track is `room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack`. Render it the same way and call `renderer.setMirror(true)`. The camera is the front camera; there is no function to switch to the back camera in this version.
+
+Headphones: recommend them on the join screen and show a hint while `engine.headphonesConnected` is false. On the loudspeaker the recording contains the other side's voice and is labelled `bleed`. There is no audio output picker in this version: playback follows Android's media route (loudspeaker, wired headphones or Bluetooth headphones).
+
+### Step 6: controls
+
+```kotlin
+engine.toggleMute()            // or setMicMuted(true/false). Mutes the CALL and the RECORDING: the recording holds exact silence while muted
+engine.toggleCamera()          // or setCameraEnabled(true/false). Off for the call AND the recording: the video file pauses while it is off
+app.callScope.launch { engine.retryRecording() }   // after recordingStartError: try to start the recording again
+app.callScope.launch { engine.leave() }   // stops the recording, leaves the call; uploads go on by themselves
+```
+
+Mute:
+
+- A mute set before `join()` holds: the call and the recording start muted. A mute tapped while the call is still connecting holds too.
+- Mute changes reach the call in the order they were made, and the last one wins.
+- The mute state stays with the engine between calls. After a call that ended muted, `isMicMuted` is still true and the next call starts muted. Call `setMicMuted(false)` before `join()` when every call should start unmuted.
+
+Camera: `setCameraEnabled` and `toggleCamera` act only during a call that has video. Before a call they do nothing, and every call with video starts with the camera on.
+
+The call lives in the engine, not in an Activity. Rotation, switching apps or closing the call screen does not end it, and the SDK's foreground service keeps recording while the app is in the background. End a call only with `leave()`. Do not call `leave()` from `onPause`, `onStop` or `onDestroy`.
+
+One case ends a call without `leave()` from the app: when the person swipes the app away from the recents screen, the SDK leaves the call by itself, so the recording is closed and uploads.
+
+Keep the screen on during a call. The SDK has no window of its own, so the app does it: `window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)` in the call screen's Activity, or `LocalView.current.keepScreenOn = true` in Compose. If the screen times out and the phone locks, audio keeps recording, but the person cannot see the call, and when the phone wakes to a secured lock screen the system can take the front camera for a few seconds (4.7 seconds measured on a Galaxy A17). The video has a logged gap there, then continues.
+
+After `leave()` most files are already on the server (they upload during the call). The rest upload in the background, also after the app is closed. Video waits for Wi-Fi unless `videoUploadsOnCellular = true`.
+
+### Step 7: verify with doctor
+
+```kotlin
+lifecycleScope.launch {
+    for (check in CrowdPlay.doctor(this@MainActivity)) {
+        Log.i("CrowdPlayDoctor", "${if (check.passed) "PASS" else "FAIL"} ${check.id}: ${check.detail}")
+    }
+}
+```
+
+`CrowdPlay.doctor(context)` is a suspend function that returns `List<DoctorCheck>` (`id`, `passed`, `detail`). It never starts a call and never opens the microphone or the camera. Run it once on a real phone during development and read every line in Logcat. Every failing check's `detail` names its own fix. The checks, in the order they are returned:
+
+| id | passes when |
+|---|---|
+| `platform` | always. It names the phone, or says that this is an emulator (fine for checking the setup; record on a real phone) |
+| `configured` | `CrowdPlay.configure` was called |
+| `consent_terms` | the Terms of Use shipped inside the SDK are the expected, unmodified document |
+| `manifest` | the merged manifest still declares what a call needs (nothing removed the SDK's permissions) |
+| `permissions` | the microphone permission, and the camera permission unless `audioOnly`, are granted. On a fresh install this fails until the app has asked. That is normal, not an integration bug |
+| `notifications` | the notification permission (`POST_NOTIFICATIONS`) is granted. When it fails the call still records; the notification is not visible |
+| `disk` | free space is at least `requiredFreeDiskBytes` (8 GiB by default). `join()` does not refuse when this fails |
+| `server` | the server answers |
+| `appKey` | the server accepts the app key. Status 401 means the key is wrong: copy it again from the dashboard. Status 403 means the server refused this app: see the app's Settings on the dashboard |
+
+`notifications` is present only on Android 13 and newer. `server` and `appKey` are present only when the SDK is configured. A doctor run also ticks the health check step on the builder's dashboard (the server sees the key check). Do not ship a doctor screen: run it from a debug-only button or once at debug startup.
+
+### Step 8: hand off to the builder (REQUIRED final message)
+
+Nothing you built is proven until it runs on a real phone. Do not end with "the implementation is complete". Build first (`./gradlew :app:assembleDebug`) and fix every error yourself. Then your FINAL message must walk the builder through these steps, explicitly:
+
+1. On the Android phone: turn on Developer options (Settings, About phone, tap "Build number" seven times; on Samsung phones it is under Software information), then turn on USB debugging in Developer options.
+2. Plug the phone into the computer and accept "Allow USB debugging" on the phone.
+3. In Android Studio, pick the phone in the device menu and press Run. From a terminal: `./gradlew :app:installDebug`.
+4. In the app: allow the microphone, the camera and notifications, accept the consent screen, join with any room code, talk for about a minute, then leave. Keep the app open until the "finishing up" line is gone.
+5. Open https://dashboard.crowdplay.ai. The session appears there. That is the proof that the integration works end to end.
+
+For a two-person test, install the app on a second phone and join with the same room code.
+
+## Checklist (tick every line before you hand off)
+
+- [ ] `settings.gradle.kts` lists `google()`, `mavenCentral()`, JitPack and the CrowdPlay Maven repository.
+- [ ] The only CrowdPlay or LiveKit dependency is `ai.crowdplay:crowdplaysdk:0.1.0-beta.1`. No `io.livekit` line anywhere in the build files.
+- [ ] `minSdk` is 29 or higher and `compileSdk` is 34 or higher.
+- [ ] `CrowdPlay.configure` is called in `Application.onCreate`, with `https://dashboard.crowdplay.ai` and the builder's real app key, and the `Application` class is named in the manifest.
+- [ ] There is exactly one `CallEngine`, held by the `Application`.
+- [ ] `join()` is called only from a screen the person is looking at, and a Leave control is reachable whenever `engine.phase` is `Connected`.
+- [ ] The permissions are requested before `join()`.
+- [ ] A consent screen with `CrowdPlayConsent.TEXT`, an unticked checkbox and the terms link is shown before every `ConsentRecord` is made.
+- [ ] The UI reads `engine.phase` after joining and shows `Failed(message)`.
+- [ ] `engine.recordingStartError` is shown when it is not null, with a button that calls `engine.retryRecording()`.
+- [ ] A REC indicator is shown while `engine.isRecording` is true.
+- [ ] Mute, camera and leave go through the engine, never through LiveKit.
+- [ ] Every video renderer is initialised with `room.initVideoRenderer`, and removed and released when its tile goes away.
+- [ ] The screen is kept on during a call.
+- [ ] No `AudioRecord`, `MediaRecorder`, `SpeechRecognizer`, Camera2 or CameraX code exists in the app.
+- [ ] `./gradlew :app:assembleDebug` passes.
+- [ ] `CrowdPlay.doctor(context)` was wired for the builder to run on a real phone, and your final message is the hand-off of step 8.
+
+## The complete minimal app (Compose)
+
+`MyApp.kt` is in step 3. This is `MainActivity.kt`: join form, permissions, the SDK's consent screen, the call screen with remote video tiles, mute, camera and leave. Copy it as written: it was compiled against `0.1.0-beta.1`.
+
+```kotlin
+package com.example.myapp
+
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import ai.crowdplay.sdk.CallEngine
+import ai.crowdplay.sdk.CrowdPlay
+import ai.crowdplay.sdk.CrowdPlayConsent
+import ai.crowdplay.sdk.isVoiceAgent
+import io.livekit.android.renderer.TextureViewRenderer
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoTrack
+import io.livekit.android.util.flow
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as MyApp
+        setContent {
+            MaterialTheme {
+                val phase by app.engine.phase.collectAsState()
+                if (phase is CallEngine.Phase.Connected) CallScreen(app) else JoinScreen(app, phase)
+            }
+        }
+    }
+}
+
+/** What to ask for before a call. Leave CAMERA out in an audioOnly app. */
+fun callPermissions(): Array<String> = buildList {
+    add(Manifest.permission.RECORD_AUDIO)
+    add(Manifest.permission.CAMERA)
+    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+}.toTypedArray()
+
+@Composable
+fun JoinScreen(app: MyApp, phase: CallEngine.Phase) {
+    val context = LocalContext.current
+    var name by rememberSaveable { mutableStateOf("") }
+    var room by rememberSaveable { mutableStateOf("") }
+    var microphoneDenied by rememberSaveable { mutableStateOf(false) }
+
+    // Step 2: the SDK's consent screen. join() runs only with the ConsentRecord it returns.
+    val consentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val consent = CrowdPlayConsent.recordFrom(result.resultCode, result.data)
+        if (consent != null) app.callScope.launch { app.engine.join(name, room, consent) }
+    }
+    // Step 1: runtime permissions. The microphone is required; without the camera the call is audio only.
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        microphoneDenied = granted[Manifest.permission.RECORD_AUDIO] != true
+        if (!microphoneDenied) consentLauncher.launch(CrowdPlayConsent.intent(context))
+    }
+
+    LaunchedEffect(Unit) { CrowdPlay.warmUp() }
+
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Your name") })
+        OutlinedTextField(value = room, onValueChange = { room = it }, label = { Text("Room code") })
+        Button(
+            enabled = name.isNotBlank() && room.isNotBlank() && phase !is CallEngine.Phase.Connecting,
+            onClick = { permissionLauncher.launch(callPermissions()) },
+        ) { Text(if (phase is CallEngine.Phase.Connecting) "Joining" else "Join") }
+        if (microphoneDenied) Text("Calls need the microphone. Allow it in the phone's Settings.")
+        if (phase is CallEngine.Phase.Failed) Text(phase.message)
+    }
+}
+
+@Composable
+fun CallScreen(app: MyApp) {
+    val engine = app.engine
+    val room by engine.room.collectAsState()
+    val recording by engine.isRecording.collectAsState()
+    val recordingError by engine.recordingStartError.collectAsState()
+    val noVideo by engine.videoUnavailableReason.collectAsState()
+    val muted by engine.isMicMuted.collectAsState()
+    val cameraOn by engine.isCameraEnabled.collectAsState()
+
+    // Keep the screen on for the whole call.
+    val view = LocalView.current
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(if (recording) "REC" else "Not recording")
+        recordingError?.let { message ->
+            Text(message) // non-null: this person is NOT being recorded
+            Button(onClick = { app.callScope.launch { engine.retryRecording() } }) { Text("Try recording again") }
+        }
+        noVideo?.let { Text(it) } // non-null: this call has no video, and why
+        room?.let { RemoteTiles(it, Modifier.weight(1f)) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { engine.toggleMute() }) { Text(if (muted) "Unmute" else "Mute") }
+            Button(onClick = { engine.toggleCamera() }) { Text(if (cameraOn) "Camera off" else "Camera on") }
+            Button(onClick = { app.callScope.launch { engine.leave() } }) { Text("Leave") }
+        }
+    }
+}
+
+/** One tile per remote person whose camera is on. The voice AI has no camera and gets no tile. */
+@Composable
+fun RemoteTiles(room: Room, modifier: Modifier = Modifier) {
+    val participants by room::remoteParticipants.flow.collectAsState()
+    Column(modifier) {
+        for (person in participants.values.filter { !it.isVoiceAgent }) {
+            key(person.identity) {
+                val publications by person::videoTrackPublications.flow.collectAsState()
+                val track = publications.firstOrNull { it.first.source == Track.Source.CAMERA }?.second as? VideoTrack
+                if (track != null) VideoTile(room, track, Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+    }
+}
+
+/** Draws one LiveKit video track. The renderer is initialised by the room, attached to the track, and released with the tile. */
+@Composable
+fun VideoTile(room: Room, track: VideoTrack, modifier: Modifier = Modifier) {
+    key(room, track) {
+        AndroidView(
+            modifier = modifier,
+            factory = { context ->
+                TextureViewRenderer(context).also { renderer ->
+                    room.initVideoRenderer(renderer)
+                    track.addRenderer(renderer)
+                }
+            },
+            onRelease = { renderer ->
+                track.removeRenderer(renderer)
+                renderer.release()
+            },
+        )
+    }
+}
+```
+
+Notes on this code:
+
+- `VideoTrack` here is `io.livekit.android.room.track.VideoTrack`, not the WebRTC class of the same name.
+- `room::remoteParticipants.flow` and `person::videoTrackPublications.flow` need `import io.livekit.android.util.flow`. `isVoiceAgent` needs `import ai.crowdplay.sdk.isVoiceAgent`.
+- Do not use LiveKit's Compose components library (`VideoTrackView` and friends). It is a separate artifact and rule 1 forbids adding it. `AndroidView` with a `TextureViewRenderer` is the whole job.
+- `MainActivity` shows `CallScreen` whenever the phase is `Connected`, so a call that came up after its screen was recreated still has a Leave button.
+
+One quiet line for uploads that are still trailing after a call (optional; put it on the join screen):
+
+```kotlin
+@Composable
+fun UploadLine(engine: CallEngine) {
+    val uploads by engine.uploads.collectAsState()
+    val pending = uploads.firstOrNull { !it.isLive && !it.isComplete } ?: return
+    Text(
+        when {
+            pending.filesFailed > 0 -> "Some files did not upload"
+            pending.videoWaitingForWifi -> "Video is waiting for Wi-Fi"
+            else -> "Finishing up"
+        },
+    )
+    if (pending.filesFailed > 0) Button(onClick = { engine.retryUploads() }) { Text("Try again") }
+}
+```
+
+## The same with Views
+
+No Compose: one Activity with one remote video tile, built in code. It needs `androidx.activity` and `androidx.lifecycle:lifecycle-runtime-ktx`. It was compiled against `0.1.0-beta.1` too. `MyApp` and `callPermissions()` are the ones above.
+
+```kotlin
+package com.example.myapp
+
+import android.Manifest
+import android.os.Bundle
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import ai.crowdplay.sdk.CallEngine
+import ai.crowdplay.sdk.CrowdPlayConsent
+import ai.crowdplay.sdk.isVoiceAgent
+import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoTrack
+import io.livekit.android.util.flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+class CallActivity : ComponentActivity() {
+    private val app get() = application as MyApp
+    private lateinit var status: TextView
+    private lateinit var remoteVideo: SurfaceViewRenderer
+    private var shownTrack: VideoTrack? = null
+
+    private val consentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val consent = CrowdPlayConsent.recordFrom(result.resultCode, result.data)
+        if (consent != null) app.callScope.launch { app.engine.join("Ada", "demo-room", consent) }
+    }
+    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted[Manifest.permission.RECORD_AUDIO] == true) consentLauncher.launch(CrowdPlayConsent.intent(this))
+        else status.text = "Calls need the microphone. Allow it in the phone's Settings."
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val engine = app.engine
+        status = TextView(this)
+        val join = Button(this).apply { text = "Join"; setOnClickListener { permissionLauncher.launch(callPermissions()) } }
+        val mute = Button(this).apply { text = "Mute"; setOnClickListener { engine.toggleMute() } }
+        val camera = Button(this).apply { text = "Camera"; setOnClickListener { engine.toggleCamera() } }
+        val leave = Button(this).apply { text = "Leave"; setOnClickListener { app.callScope.launch { engine.leave() } } }
+        remoteVideo = SurfaceViewRenderer(this)
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            for (v in listOf(status, join, mute, camera, leave)) addView(v)
+            addView(remoteVideo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        })
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    combine(engine.phase, engine.isRecording, engine.recordingStartError) { phase, recording, error ->
+                        when {
+                            phase is CallEngine.Phase.Failed -> phase.message
+                            error != null -> error
+                            recording -> "REC"
+                            else -> phase.toString()
+                        }
+                    }.collect { status.text = it }
+                }
+                launch { engine.room.collectLatest { room -> if (room != null) showRemoteVideo(room) } }
+            }
+        }
+    }
+
+    /** Runs while [room] is the current call. Ends, and cleans up, when the call ends or the screen stops. */
+    private suspend fun showRemoteVideo(room: Room) {
+        room.initVideoRenderer(remoteVideo)
+        try {
+            room::remoteParticipants.flow.collectLatest { participants ->
+                val person = participants.values.firstOrNull { !it.isVoiceAgent }
+                if (person == null) {
+                    show(null)
+                } else {
+                    person::videoTrackPublications.flow.collect { publications ->
+                        show(publications.firstOrNull { it.first.source == Track.Source.CAMERA }?.second as? VideoTrack)
+                    }
+                }
+            }
+        } finally {
+            show(null)
+            remoteVideo.release()
+        }
+    }
+
+    private fun show(track: VideoTrack?) {
+        if (track === shownTrack) return
+        shownTrack?.removeRenderer(remoteVideo)
+        shownTrack = track
+        track?.addRenderer(remoteVideo)
+    }
+}
+```
+
+Here `lifecycleScope` only OBSERVES state. `join()` and `leave()` are launched from `app.callScope`, which is never cancelled. This sample shows `recordingStartError` as text; add a button that calls `engine.retryRecording()` beside it, as the Compose sample does.
+
+An Activity that is not a `ComponentActivity` starts the consent screen the platform way: `startActivityForResult(CrowdPlayConsent.intent(this), 1)`, then in `onActivityResult` call `CrowdPlayConsent.recordFrom(resultCode, data)`.
+
+## The voice AI (apps with a voice agent configured on the dashboard)
+
+How it works (all on the server, nothing to wire up):
+
+- When the app has a voice agent configured on the CrowdPlay dashboard, the server brings a live AI participant into the room when a user joins. It holds a spoken conversation with the user.
+- The app writes NO AI code: no model API calls, no AI keys in the app, no speech recognition, no text to speech. The provider, the model, the key, the default persona and the default voice are set by the builder on the dashboard. Speech recognition in the app (`SpeechRecognizer`) would also break rule 3.
+- The AI is an ordinary participant in `engine.room`. Detect it with `participant.isVoiceAgent`. It has no camera: never give it a video tile and never count it as a person.
+- RECOMMENDED: voice AI apps set `audioOnly = true` in `CrowdPlayConfiguration`. No camera permission, no video anywhere. Keep video only when the app also has calls between people.
+
+Per-call options. The options of the join that brings the AI into the room apply to the whole call:
+
+```kotlin
+app.callScope.launch {
+    app.engine.join(
+        name, room, consent,
+        agent = CrowdPlayAgentOptions(
+            systemPrompt = "You are Mia, a patient Spanish tutor.",   // replaces the dashboard persona for this call
+            context = "The user's name is Sam. Last time you practised the past tense.",
+        ),
+    )
+}
+```
+
+`CrowdPlayAgentOptions(voice, systemPrompt, context, tools)`: every field is optional. `voice` is a voice name of the provider configured on the dashboard. Limits: `voice` 60 characters, `systemPrompt` 8192, `context` 4000 (longer text is cut), at most 16 tools, each tool description 1024 characters. The app can never change the provider, the model or the key. MEMORY is built with `context`: keep a few sentences per user in the app's own storage and pass them at every join.
+
+Tools let the AI read app state and act in the app. They need the GPT-Live provider with the "AI brain" setting, or the Google Gemini Live provider, on the dashboard:
+
+```kotlin
+app.engine.onAgentToolCall = { toolName, argumentsJson ->
+    // Called off the main thread. Return the result as text, or null to leave the call unanswered.
+    when (toolName) {
+        "get_game_state" -> game.stateJson()
+        "cast_vote" -> game.castVote(argumentsJson)
+        else -> null
+    }
+}
+app.callScope.launch {
+    app.engine.join(
+        name, room, consent,
+        agent = CrowdPlayAgentOptions(
+            tools = listOf(
+                CrowdPlayAgentTool(name = "get_game_state", description = "The current players and votes."),
+                CrowdPlayAgentTool(
+                    name = "cast_vote",
+                    description = "Vote to eliminate one player.",
+                    parametersJson = """{"type":"object","properties":{"player":{"type":"string"}},"required":["player"]}""",
+                ),
+            ),
+        ),
+    )
+}
+```
+
+`parametersJson` is a JSON Schema object as text; text that does not parse becomes `{}`. Set `onAgentToolCall` before joining. When the handler returns null (or throws), the call stays unanswered: answer later with `engine.respondToAgentToolCall(callId, output)`. The call's `callId`, `name` and `argumentsJson` are in `engine.latestAgentToolCall` and in `engine.agentToolCalls`.
+
+`engine.latestAgentToolCall` is a `StateFlow` and keeps only the newest call, so two calls that arrive close together can show as one. `engine.agentToolCalls` is a `SharedFlow` that delivers every call as it arrives. Use it when the app answers by hand instead of through `onAgentToolCall`:
+
+```kotlin
+engine.agentToolCalls.collect { call ->
+    if (call.name == "cast_vote") engine.respondToAgentToolCall(call.callId, game.castVote(call.argumentsJson))
+}
+```
+
+Push events to the AI as they happen (it has no other way to know): `engine.updateAgentContext("Night ended. Sam was eliminated.")`. Text over 4000 characters is cut. Outside a call it does nothing. It works on the same providers as tools; on Gemini Live it also needs a Gemini 3.x model (for example `gemini-3.8-live`), and the default 2.5 model ignores it.
+
+Live captions. A `CallEngine.Caption` has `role` ("agent" or "user"), `text` and `receivedAtMs`.
+
+- `engine.latestCaption` is a `StateFlow<CallEngine.Caption?>`: the newest caption, for a single subtitle line. A `StateFlow` keeps only the newest value, so quick lines can be missed there.
+- `engine.captions` is a `SharedFlow<CallEngine.Caption>`: every caption as it arrives, in order, for a transcript or speech bubbles.
+
+```kotlin
+engine.captions.collect { caption -> showLine("${caption.role}: ${caption.text}") }
+```
+
+Rules for both `SharedFlow`s (`captions` and `agentToolCalls`): `collect` never returns, so run it in a coroutine tied to the screen (inside `repeatOnLifecycle`, or a `LaunchedEffect`). Nothing is replayed: a collector receives what arrives after it started. A collector that falls more than 64 items behind loses the oldest ones.
+
+The AI's visual. The SDK ships an orb that breathes with whoever is speaking: blue while the AI speaks, green while it listens to the person, grey while it waits or connects. `CrowdPlayVoiceView` is a plain `View`:
+
+```kotlin
+// Views
+val orb = CrowdPlayVoiceView(context)
+orb.engine = app.engine          // set to null to stop following the call
+
+// Compose. Use `also` and `it`: inside `apply`, `engine` would mean the view's own property.
+AndroidView(
+    modifier = Modifier.size(240.dp),
+    factory = { context -> CrowdPlayVoiceView(context).also { it.engine = engine } },
+    onRelease = { it.engine = null },
+)
+```
+
+Restyle it with `agentColor`, `listeningColor` and `idleColor` (color ints); `orb.phase` says what it shows (`CONNECTING`, `SPEAKING`, `LISTENING`, `IDLE`). For your own visual, poll `engine.voiceActivity()` (about ten times a second is enough): `agentPresent`, `agentSpeaking`, `agentLevel` (0.0 to 1.0), `localSpeaking`, `localLevelDbfs` (null when not recording).
+
+The standard AI conversation screen: the visual large in the middle, the AI's name, a small REC indicator and a leave button. No self camera preview and no video tiles on this screen.
+
+Agent audio tap: the AI's voice as PCM, for lip sync, visemes or your own meter.
+
+```kotlin
+engine.startAgentAudioTap(frameSize = 1024, sampleRate = 16000) { frame ->
+    val samples = frame.pcm.copyOf()   // ShortArray, 16-bit mono, frame.frameSize samples. The array is reused: copy what you keep
+    // frame.seq counts frames from 0. frame.discontinuity is true on the first frame and after a gap: reset smoothing state
+    // frame.hostTimeNs: when the frame's first sample reaches playout, on SystemClock.elapsedRealtimeNanos(), give or take the output latency
+}
+engine.stopAgentAudioTap()   // optional: the tap stops by itself when the call ends
+```
+
+- Start it before `join()` or during a call. It attaches to the AI's audio when it arrives: the participant named `agent` whose identity is `agent-` plus 8 lowercase hex digits.
+- The handler runs on a thread of the SDK's, never the main thread. Return quickly.
+- `sampleRate` must be 8000 to 48000 and a frame must last 10 ms to 1 s, or the call throws `IllegalArgumentException`. Calling it again while it is on restarts it with the new parameters.
+- It stops by itself when the call ends: at `leave()`, when a join fails, and when the server or the network ends the call. Start it again for the next call. `engine.isAgentAudioTapActive` says whether it is on.
+- It reads the CALL audio only. It never touches the recording.
+
+## Other apps' audio during a call
+
+`otherAudio` in `CrowdPlayConfiguration` decides what happens to music and other apps' sound while a call is on: `OtherAudio.INTERRUPT` (default) pauses it, `OtherAudio.MIX` lets it play alongside the call, `OtherAudio.MIX_DUCKED` lets it play quieter. Do not manage audio focus yourself. Music played through the loudspeaker goes into the microphone and into the recording, so a music app should ask for headphones (`engine.headphonesConnected`).
+
+## The room as a data channel, and the roster
+
+`engine.room` is the live LiveKit `Room`. Use it for app state that a room-sized group shares in real time (game state, a shared queue, reactions):
+
+```kotlin
+import io.livekit.android.events.RoomEvent
+import io.livekit.android.events.collect
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.DataPublishReliability
+
+suspend fun sendAppMessage(room: Room, json: String): Boolean =
+    room.localParticipant.publishData(json.toByteArray(), DataPublishReliability.RELIABLE, "myapp.v1").isSuccess
+
+suspend fun receiveAppMessages(room: Room, onMessage: (String) -> Unit) {
+    room.events.collect { event ->
+        if (event is RoomEvent.DataReceived && event.topic == "myapp.v1") onMessage(String(event.data))
+    }
+}
+```
+
+Rules: use your OWN topic and ignore every other topic (the SDK uses `crowdplay.caption` and `crowdplay.agent`). LiveKit's limit is 65,535 bytes per message; keep messages far smaller. `DataPublishReliability.LOSSY` suits high-rate, loss-tolerant messages. Delivery is live only: a late joiner receives nothing from before it connected, so one participant should send the full state again when someone connects. `receiveAppMessages` never returns; run it in a coroutine tied to the current room (for example inside `engine.room.collectLatest { }`).
+
+Roster: `room.remoteParticipants` (a map by identity) and `room.localParticipant`. Each participant has `name` (the display name passed to `join`), `identity?.value`, `isSpeaking` and `audioLevel`. The identity is new for every join: the display name with every character other than a letter or a digit turned into `-`, then `-` and 8 hex digits. Skip `isVoiceAgent` when counting people. Two people may type the same display name; identities stay distinct.
+
+## Checking sessions
+
+The builder sees every session recorded with their key at https://dashboard.crowdplay.ai. The same list is available over HTTPS with the app key, metadata only:
+
+```
+GET https://dashboard.crowdplay.ai/sessions
+    header x-liva-key: <app key>
+```
+
+A key sees only its own app's sessions. Recordings never leave CrowdPlay's storage: there is no download for builders. Do NOT build any feature that fetches, plays, shows or analyses a recording after the call; the app has no way to obtain one. What the app can use is what the SDK exposes on the phone during the call (`engine.captions`, `engine.recordingSnapshot()`).
+
+## Common mistakes
+
+- Adding `io.livekit:livekit-android` or LiveKit's Compose components "to render video". Rule 1. The types you need are already there.
+- Making a `CallEngine` per screen (`remember { CallEngine(context) }`, or a field of an Activity). The second engine fails to join with "another call is already running in this app", and a rotation loses the call's state. One engine, in the `Application`.
+- Expecting a cancelled coroutine to stop a join. It does not: the join runs to its end inside the engine, and the call is up with no screen showing it. Observe `engine.phase` and call `leave()`.
+- Launching `leave()` from a scope that is already cancelled (`lifecycleScope` inside `onDestroy`). Nothing runs. Use the app-lifetime scope.
+- Expecting `join()` to throw or return a result. Read `engine.phase`.
+- Calling `join()` from a notification action, a broadcast or a service while the app is not on screen. The phase becomes `Failed("the app is not on screen: ...")`. Open the app's screen first, then join. Rule 7.
+- Calling `leave()` in `onStop` or `onDestroy`. Switching apps or rotating the phone would end the recording.
+- Making `ConsentRecord(Date())` without showing the consent screen, or making it before the person agreed. Rule 4.
+- Muting with `room.localParticipant.setMicrophoneEnabled(false)`. The call goes quiet but the recording does not know. Use `engine.setMicMuted`.
+- Running speech recognition, a voice memo recorder or any other microphone client during a call. Rule 3.
+- Keeping a `Room` or a renderer across calls. Every call has a new `Room`; initialise the renderer for the current one.
+- `CrowdPlayVoiceView(context).apply { engine = engine }`. That assigns the view's property to itself. Use `.also { it.engine = engine }`.
+- Reading only `engine.latestCaption` to build a transcript. Lines that arrive close together are lost. Collect `engine.captions`.
+- Asking for permissions after `join()`, or not at all. The join fails, or the recording is silently audio only.
+- A Join button that does nothing when the microphone permission is denied. Show a message, as the samples do.
+- Expecting the camera toggle to work before a call, or every call to start unmuted. The camera functions act only during a call with video; the mute state stays with the engine between calls.
+- An `http://` server URL or an empty app key. `configure()` throws at launch.
+- Testing only on an emulator.
+
+## Facts, limits, troubleshooting
+
+- What is recorded: audio as uncompressed 48 kHz mono WAV in a 24-bit container, in 30-second segments; video at 1920x1080, 30 fps, HEVC at about 14 Mbps (H.264 on a phone with no HEVC encoder), in 30-second MP4 segments, front camera. On a phone whose front camera does not offer 1920x1080, the video is the largest size it offers below that. On a phone whose encoder cannot reach 14 Mbps, the bitrate is the encoder's own ceiling. The video file has no audio track.
+- Bit depth, honestly: the WAV container is always 24-bit, but the real depth depends on the phone's microphone hardware. Some phones deliver 16-bit audio inside the 24-bit file (the Galaxy A17 does). The SDK measures the depth and writes it into every recording, so the delivered data states it. Do not promise users "24-bit audio".
+- Raw audio: the recording is taken before any of the call's processing. The SDK asks Android for its unprocessed microphone source where the phone offers one and for the voice recognition source otherwise, and writes which one was used into the recording.
+- One microphone owner: during a call the SDK holds the microphone. Android gives the microphone to one client at full quality, so an `AudioRecord`, a `MediaRecorder` or a `SpeechRecognizer` opened by the app during a call silences or degrades the recording (rule 3).
+- Headphones: recommended. With headphones a segment is labelled `clean`; on the loudspeaker the microphone also hears the other side and the segment is labelled `bleed`. Bluetooth headphones are fine for listening; the SDK asks Android to keep the phone's own microphone as the input, also when a headset is plugged in.
+- Joining: only while the app is on screen and the phone is unlocked (rule 7). After that the call keeps recording in the background and with the screen off.
+- Background: during a call the SDK runs a foreground service (type microphone, and camera unless the call is audio only) with a notification, so the recording continues when the app is in the background. The notification's title, text, small icon and channel name are `notificationTitle`, `notificationText`, `notificationIconRes` and `notificationChannelName`. Tapping it reopens the app.
+- Screen: keep it on during a call (step 6). A locked phone keeps recording audio, but waking to a secured lock screen can cost a few seconds of video (4.7 seconds measured on a Galaxy A17), logged as a gap.
+- App swiped away during a call: the SDK leaves the call by itself. The recording is closed and uploads; the background job finishes what is left.
+- App killed during a call (by Android, or a crash): the recording is found again the next time the app starts or the SDK's background job runs. It is closed from what reached storage and uploaded. At most the last 30 seconds are lost. A call killed before its first 30-second segment closed leaves nothing to upload; the server is still told that this participant is done, so the session completes with the other participants' recordings.
+- Play Store: an app with a foreground service of type microphone or camera must declare that use in the Play Console. The SDK's manifest removes LiveKit's screen-capture (media projection) entries, so that type is not declared (step 2).
+- Storage on the phone: at 14 Mbps an hour of video is about 6.3 GB, and an hour of audio is about 0.5 GB. Files are deleted as each one is confirmed by the server. The SDK never fills the phone: below about 2 GB free the recording continues audio only, below about 500 MB it stops, and the call itself always continues. `engine.storageWarning` says when this happens. `join()` never refuses for storage.
+- Heat: when the phone gets very hot the SDK pauses the video recording and keeps the audio; it resumes when the phone has cooled. The call keeps its video.
+- Uploads, order: manifests first, then audio, then video, one file at a time. During the call they pause while the connection is poor. After the call a background job finishes them, also when the app was closed. Video waits for Wi-Fi unless `videoUploadsOnCellular = true`. An entry stays in `engine.uploads` for about two minutes after it completes, then drops off.
+- Uploads, failures: a failure that can pass (no network, a server error, a timeout) is retried for as long as it takes. The wait between tries doubles from 2 seconds to at most 5 minutes, and a returning network ends the wait. `engine.retryUploads()` tries everything again at once. A file with a final answer (the server refused it, for example because the app key is no longer accepted, or the file is missing on the phone) is counted in `filesFailed` and waits for `engine.retryUploads()` or the next launch. A file that is only waiting for its next try is not counted in `filesFailed`.
+- Uploads, age: a recording the server keeps refusing (the key was revoked, the meeting belongs to another app) is deleted from the phone about 30 days after its last upload progress, unsent files included. A recording whose video only waits for Wi-Fi is never deleted for its age: it stays on the phone until it has been sent, so a phone that stays off Wi-Fi needs `videoUploadsOnCellular = true` to free the space. With `deleteAfterUpload = false`, uploaded files are kept for about 30 days.
+- Uploads, apps with several processes: only the app's default process uploads. Keep the `CallEngine` in the default process. A recording made in another process is uploaded later by the background job.
+- One call at a time per process. A second `join()` on another engine fails with "another call is already running in this app".
+- `Phase.Failed("microphone permission is not granted")`: `join()` was called without the microphone permission. Ask for `RECORD_AUDIO` first, and when the person denies it, say so and do not join (the samples do this).
+- `Phase.Failed` starting with "the app is not on screen": `join()` was called in the background or behind the lock screen (rule 7).
+- `Phase.Failed` starting with "room code is required" or "room code is too long": see `roomCode` in step 4.
+- `Phase.Failed` with "Server returned 401": the app key is wrong. Sign in at https://dashboard.crowdplay.ai and copy it again. `doctor()` reports the same as a failed `appKey` check.
+- `recordingStartError` is set: the call is up and this person is not recorded. Offer `engine.retryRecording()`. When it starts with "Not recording: only ... free", the phone is out of storage and a retry will not help until space is free.
+- The call has no video: read `engine.videoUnavailableReason` (the camera permission was not granted, or the phone could not set up the camera or an encoder). Otherwise the app is `audioOnly`, or the remote person switched their camera off.
+- Gradle: "Could not find com.github.davidliu:audioswitch": JitPack is missing from the repositories (step 1).
+- Gradle: a manifest merger error about `minSdkVersion`: the app's `minSdk` is below 29.
+- Gradle: duplicate classes or version conflicts that mention `io.livekit` or `livekit.org.webrtc`: the app added its own LiveKit. Remove it (rule 1).
+- Not in this version: React Native on Android, back camera, an audio output picker, joining from the background.
+
+To check alignment yourself: put two phones side by side, clap two or three times at the start of a call and again at the end, then separate. The claps are the shared sound that proves the delivered tracks line up, at the start and after drift has had time to show.
+
+## API reference (package `ai.crowdplay.sdk`, the public surface of 0.1.0-beta.1)
+
+Declarations without bodies, for reading. This block is a summary, not a file to compile.
+
+```text
+object CrowdPlay {
+    const val VERSION = "0.1.0-beta.1"
+    val configuration: CrowdPlayConfiguration?                    // null until configure()
+    @JvmStatic fun configure(context: Context, configuration: CrowdPlayConfiguration)   // throws IllegalArgumentException: not https, or blank key
+    @JvmStatic fun warmUp()                                       // never throws; does nothing before configure()
+    suspend fun doctor(context: Context): List<DoctorCheck>
+}
+
+data class CrowdPlayConfiguration(
+    val serverUrl: String,
+    val appKey: String,
+    val audioOnly: Boolean = false,
+    val uploadsEnabled: Boolean = true,
+    val deleteAfterUpload: Boolean = true,
+    val videoUploadsOnCellular: Boolean = false,
+    val uploadDuringCall: Boolean = true,
+    val requiredFreeDiskBytes: Long = 8L * 1024 * 1024 * 1024,
+    val callQuality: CallQuality = CallQuality(),
+    val otherAudio: OtherAudio = OtherAudio.INTERRUPT,
+    val notificationTitle: String = "Call in progress",
+    val notificationText: String = "Recording this call",
+    val notificationIconRes: Int = 0,                             // 0: a system microphone icon
+    val notificationChannelName: String = "Calls",
+)
+enum class OtherAudio(val wire: String) { INTERRUPT("interrupt"), MIX("mix"), MIX_DUCKED("mixDucked") }
+class CallQuality(videoWidth: Int = 640, videoHeight: Int = 360, videoFps: Int = 24, videoBitrate: Int = 500_000, audioBitrate: Int = 32_000) {
+    val videoWidth: Int; val videoHeight: Int; val videoFps: Int; val videoBitrate: Int; val audioBitrate: Int   // the clamped values
+}
+data class CrowdPlayAgentTool(val name: String, val description: String, val parametersJson: String = "{}")
+data class CrowdPlayAgentOptions(val voice: String? = null, val systemPrompt: String? = null, val context: String? = null, val tools: List<CrowdPlayAgentTool> = emptyList())
+
+object CrowdPlayConsent {
+    const val TEXT: String        // the consent sentence, shown exactly
+    const val TERMS_URL: String   // the Terms of Use and Privacy Notice
+    @JvmStatic fun intent(context: Context): Intent                               // the SDK's consent screen
+    @JvmStatic fun recordFrom(resultCode: Int, data: Intent?): ConsentRecord?     // null when the person backed out
+}
+class ConsentRecord @JvmOverloads constructor(givenAt: Date, text: String = CrowdPlayConsent.TEXT)   // givenAt is required; leave `text` at its default
+class CrowdPlayConsentActivity : Activity() {
+    companion object { const val EXTRA_GIVEN_AT_MS = "ai.crowdplay.sdk.consent.GIVEN_AT_MS" }   // read by recordFrom; you do not need it
+}
+
+class CallEngine(context: Context) {
+    sealed class Phase {
+        data object Idle : Phase()
+        data object Connecting : Phase()
+        data object Connected : Phase()
+        data class Failed(val message: String) : Phase()
+    }
+    data class RecordingSnapshot(val seconds: Double, val segmentsClosed: Int, val droppedSamples: Long, val inputLevelDbfs: Double,
+        val inputSilent: Boolean, val audioStalled: Boolean, val fullScaleSamples: Long, val runs: Int, val isVideoRecording: Boolean)
+    data class Caption(val role: String, val text: String, val receivedAtMs: Long)
+    data class AgentToolCall(val callId: String, val name: String, val argumentsJson: String, val receivedAtMs: Long)
+    data class VoiceActivity(val agentPresent: Boolean, val agentSpeaking: Boolean, val agentLevel: Float, val localSpeaking: Boolean, val localLevelDbfs: Double?)
+
+    val phase: StateFlow<Phase>
+    val isMicMuted: StateFlow<Boolean>
+    val isCameraEnabled: StateFlow<Boolean>
+    val isRecording: StateFlow<Boolean>
+    val recordingStartError: StateFlow<String?>
+    val storageWarning: StateFlow<String?>
+    val headphonesConnected: StateFlow<Boolean>
+    val currentOutputName: StateFlow<String>
+    val lastRecordingSummary: StateFlow<String?>
+    val uploads: StateFlow<List<UploadProgress>>
+    val latestCaption: StateFlow<Caption?>
+    val latestAgentToolCall: StateFlow<AgentToolCall?>
+    val captions: SharedFlow<Caption>                                  // every caption; no replay
+    val agentToolCalls: SharedFlow<AgentToolCall>                      // every tool call; no replay
+    val videoUnavailableReason: StateFlow<String?>
+    val room: StateFlow<Room?>                                         // io.livekit.android.room.Room
+    var onAgentToolCall: (suspend (name: String, argumentsJson: String) -> String?)?
+
+    suspend fun join(displayName: String, roomCode: String, consent: ConsentRecord, agent: CrowdPlayAgentOptions? = null)
+    suspend fun leave()
+    suspend fun retryRecording()
+    fun setMicMuted(muted: Boolean)
+    fun toggleMute()
+    fun setCameraEnabled(enabled: Boolean)
+    fun toggleCamera()
+    fun retryUploads()
+    fun recordingSnapshot(): RecordingSnapshot?
+    fun voiceActivity(): VoiceActivity
+    fun respondToAgentToolCall(callId: String, output: String)
+    fun updateAgentContext(text: String)
+    fun startAgentAudioTap(frameSize: Int = 1024, sampleRate: Int = 16000, handler: (AgentAudioFrame) -> Unit)
+    fun stopAgentAudioTap()
+    val isAgentAudioTapActive: Boolean
+}
+val Participant.isVoiceAgent: Boolean                                  // io.livekit.android.room.participant.Participant
+
+data class DoctorCheck(val id: String, val passed: Boolean, val detail: String)
+
+data class UploadProgress(
+    val sessionId: String,            // the recording's local id
+    val meetingId: String,            // the session it belongs to on the server: the cleaned room code, a dash and LiveKit's room id
+    val filesTotal: Int,
+    val filesUploaded: Int,
+    val filesFailed: Int,             // files with a final answer; they wait for retryUploads() or the next launch
+    val bytesTotal: Long,
+    val bytesUploaded: Long,
+    val videoWaitingForWifi: Boolean,
+    val isLive: Boolean,              // the call this recording belongs to is still on
+    val isComplete: Boolean,          // everything is on the server and the server has been told
+) { val fraction: Double }            // 0.0 to 1.0, by bytes
+
+class AgentAudioFrame(val pcm: ShortArray, val sampleRate: Int, val frameSize: Int, val seq: Long, val hostTimeNs: Long, val discontinuity: Boolean)
+
+class CrowdPlayVoiceView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
+    enum class Phase { CONNECTING, SPEAKING, LISTENING, IDLE }
+    var engine: CallEngine?           // the call to follow
+    var agentColor: Int
+    var listeningColor: Int
+    var idleColor: Int
+    val phase: Phase                  // what the orb shows right now
+}
+
+object ConsumerTerms {                // the Terms of Use and Privacy Notice shipped in this SDK
+    const val LAST_UPDATED: String
+    const val VERSION: String
+    const val EXPECTED_SHA256: String
+    const val URL: String             // the same value as CrowdPlayConsent.TERMS_URL
+    const val ASSET: String
+}
+```
+
+Human-readable docs: README.md. First integration, step by step: GETTING_STARTED.md. Changes: CHANGELOG.md.
