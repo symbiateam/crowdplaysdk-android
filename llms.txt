@@ -749,7 +749,7 @@ engine.agentToolCalls.collect { call ->
 }
 ```
 
-Push events to the AI as they happen (it has no other way to know): `engine.updateAgentContext("Night ended. Sam was eliminated.")`. Text over 4000 characters is cut. Outside a call it does nothing. It works on the same providers as tools; on Gemini Live it also needs a Gemini 3.x model (for example `gemini-3.8-live`), and the default 2.5 model ignores it.
+Push events to the AI as they happen (it has no other way to know): `engine.updateAgentContext("Night ended. Sam was eliminated.")`. Text over 4000 characters is cut. Outside a call it does nothing. It works on the same providers as tools; on Gemini Live it also needs a Gemini 3.x or Gemini 4 Live model (for example `gemini-4-live`), and the default 2.5 model ignores it.
 
 Live captions. A `CallEngine.Caption` has `role` ("agent" or "user"), `text` and `receivedAtMs`.
 
