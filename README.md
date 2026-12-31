@@ -2,7 +2,7 @@
 
 The CrowdPlay SDK adds live video and voice calls to Android apps and records every participant on their own phone while the call runs.
 
-**Status: beta (`0.1.0-beta.1`).** Tested on one phone model so far (Galaxy A17, Android 16). The React Native package `crowdplaysdk` does not include Android yet.
+**Status: beta (`0.1.0-beta.2`).** Tested on one phone model so far (Galaxy A17, Android 16). The React Native package `crowdplaysdk` on npm does not include Android yet.
 
 ## What the SDK handles
 
@@ -49,7 +49,7 @@ In your app module's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("ai.crowdplay:crowdplaysdk:0.1.0-beta.1")
+    implementation("ai.crowdplay:crowdplaysdk:0.1.0-beta.2")
 }
 ```
 
@@ -185,7 +185,7 @@ Playback uses the media audio route: the loudspeaker, wired headphones or Blueto
 
 When your app has a voice agent configured on the dashboard, the server brings a live AI voice into the room when a user joins. Your app writes no AI code and holds no AI key. Voice AI apps should set `audioOnly = true`.
 
-- `CrowdPlayVoiceView` is a ready-made orb that follows who is speaking. Set `orb.engine = engine`.
+- `CrowdPlayVoiceView` is a ready-made visual (`Variant.ORB`, `Variant.BARS`, `Variant.HALO`) that follows who is speaking. Set `orb.engine = engine`.
 - `engine.latestCaption` holds the newest caption. `engine.captions` is a `SharedFlow` that delivers every caption as it arrives.
 - `CrowdPlayAgentOptions` (passed to `join`) changes the voice, the persona and the context for one call, and gives the AI tools that run in your app (`engine.onAgentToolCall`, `engine.agentToolCalls`, `engine.respondToAgentToolCall`).
 - `engine.updateAgentContext(text)` tells the AI what has happened in the app.
@@ -206,9 +206,9 @@ To check alignment yourself, put two phones side by side and clap two or three t
 ## Status and limits
 
 - Beta. Tested on one phone model so far: Galaxy A17, Android 16.
-- The React Native package does not include Android yet.
-- Front camera only. There is no function to switch cameras.
-- There is no audio output picker. Playback follows Android's media route.
+- Choose the front or back camera before joining with `engine.setCameraFacing(...)` or `engine.switchCamera()`. During a call the camera cannot be changed: both return `false`. Render local or remote video tracks with `CrowdPlayVideoView`.
+- The React Native package on npm does not include Android yet.
+- There is no audio output picker. Playback follows Android's media route; read `engine.headphonesConnected`, `engine.crossTalkRisk`, `engine.currentOutputName`, and `engine.detectedOutputs`.
 - A call can be joined only while the app is on screen.
 - The real bit depth of the audio depends on the phone (see "What gets recorded").
 

@@ -1,3 +1,24 @@
+## 0.1.0-beta.2 (2026-12-31)
+
+New features
+
+- Front or back camera, chosen before joining: `CallEngine.CameraFacing`, `engine.cameraFacing`, `engine.setCameraFacing(...)`, and `engine.switchCamera()`. The camera is fixed from join to leave: during a call both functions do nothing and return `false`.
+- `CrowdPlayVideoView`: a drop-in Android view that binds a LiveKit `Room` and `VideoTrack`, initializes and mirrors the renderer, and releases EGL resources automatically on detach or rebind.
+- Live audio route visibility before and during calls: `engine.crossTalkRisk`, `engine.detectedOutputs`, `engine.refreshRouteInfo()`, and real-time `AudioDeviceCallback` updates.
+- Session visibility flows on `CallEngine`: `engine.meetingId`, `engine.participantId`, and `engine.uploadsOnWiFi`.
+- `CrowdPlayPreflight`: `freeDiskBytes(context)`, `headphonesConnected(context)`, and `requiredPermissions(audioOnly)` helpers, plus `CrowdPlayConsent.TEXT_SHA256`.
+- `CrowdPlayVoiceView`: `Variant.ORB`, `Variant.BARS`, and `Variant.HALO` styles, frame-rate-independent smoothing, organic idle breathing, default `onMeasure` sizing, and TalkBack `contentDescription` updates.
+
+Fixes
+
+- Android 10 (API 29) foreground service crash: `CallService` now calls the 2-argument `startForeground()` on API 29 (before `FOREGROUND_SERVICE_TYPE_MICROPHONE`/`CAMERA` existed) and falls back safely on API 30-33.
+- Live call audio resampling in `CallFeed`: microphones running at a non-48 kHz rate (such as 44.1 kHz OEM or USB mics) now resample cleanly for the live WebRTC call instead of sending silence, while the local recording remains untouched and unresampled.
+- `Endpoint.allowed()` is now enforced on presigned PUT URLs, `HttpUrlTransport.open()`, `/time` probes, and restored background upload configs.
+- `AgentAudioTap`: signals `discontinuity = true` on ring overruns and mid-stream format changes, fixes drainer restart races, guards short ByteBuffers, anchors on `lastArrivalNs`, and fixes frame duration upper-bound rounding.
+- Video recording & A/V sync: splits video segments cleanly when a `CLOCK_MONOTONIC` phone sleeps mid-segment, fixes `startWriting()` vs `setCameraEnabled()` races, defers `CameraTee` `Surface.release()` until after the Camera2 session detaches, skips empty-encoder EOS hangs on quick leave, and configures encoder FPS from the chosen camera range.
+- Audio & storage hardening: atomic active-mic state in `AudioRecorder.refreshRoute()`, open-time fallback from `UNPROCESSED`/`PCM_FLOAT` to `VOICE_RECOGNITION`/`PCM_16BIT`, `TYPE_USB_DEVICE` recognized as headphones, process-local live-lock guard preventing POSIX `fcntl` FD-close unlock, `WavSegmentWriter` FD leak fixes, `UploadJobService` retrying parked files, and edge-to-edge `WindowInsets` + offline terms dialog fallback in `CrowdPlayConsentActivity`.
+- Recovery of a call the app was killed in: a fault that can pass (storage full, a file that cannot be read or written just then) no longer gives the recording up. It is tried again with a growing wait, at most 5 minutes, other recordings upload meanwhile, and no file is deleted before the recovered manifest is saved. A read of the list of files that fails never replaces that list, a recording whose files, ids or lock cannot be looked at just then is not reported empty or deleted however old it is, a failed listing of the recordings folder no longer stops uploads until the app is opened again, the background job comes back for such a recording, and after a month without success it is tried only when the app or the job runs for something else, its files kept. Only a recording with no manifest, or one whose manifest was read and is of no use, is reported with no files.
+
 ## 0.1.0-beta.1 (2026-11-28)
 
 The first release of the CrowdPlay SDK for Android.
