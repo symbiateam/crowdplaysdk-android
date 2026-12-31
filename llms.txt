@@ -4,7 +4,7 @@
 
 This file is the complete integration contract for an AI coding agent. Follow it exactly. When this file and your instincts disagree, this file wins.
 
-Status: beta (`0.1.0-beta.1`). Tested on one phone model so far (Galaxy A17, Android 16). The React Native package `crowdplaysdk` does not include Android yet.
+Status: beta (`0.1.0-beta.2`). Tested on one phone model so far (Galaxy A17, Android 16). The React Native package `crowdplaysdk` on npm does not include Android yet.
 
 ## The mental model (read first)
 
@@ -70,11 +70,11 @@ android {
 }
 
 dependencies {
-    implementation("ai.crowdplay:crowdplaysdk:0.1.0-beta.1")
+    implementation("ai.crowdplay:crowdplaysdk:0.1.0-beta.2")
 }
 ```
 
-In a Groovy build (`settings.gradle`, `build.gradle`) the same lines are `maven { url 'https://jitpack.io' }`, `maven { url 'https://raw.githubusercontent.com/symbiateam/crowdplaysdk-android/main/maven' }` and `implementation 'ai.crowdplay:crowdplaysdk:0.1.0-beta.1'`. If the project lists its repositories somewhere else (an older `allprojects { repositories { } }` block), add the two `maven` lines there.
+In a Groovy build (`settings.gradle`, `build.gradle`) the same lines are `maven { url 'https://jitpack.io' }`, `maven { url 'https://raw.githubusercontent.com/symbiateam/crowdplaysdk-android/main/maven' }` and `implementation 'ai.crowdplay:crowdplaysdk:0.1.0-beta.2'`. If the project lists its repositories somewhere else (an older `allprojects { repositories { } }` block), add the two `maven` lines there.
 
 Requirements: Android 10 (API 29) or newer, `compileSdk` 34 or newer, Kotlin 2.0 or newer. The SDK's AAR carries its own R8 rules; you add none. The AAR is compiled with its internal classes renamed (`ai.crowdplay.sdk.internal.d0`), so do not try to call into `ai.crowdplay.sdk.internal`; a stack trace through the SDK shows those short names, and the CrowdPlay team can read it back from the trace and `CrowdPlay.VERSION`.
 
@@ -292,7 +292,7 @@ Remote video uses LiveKit's own API through `engine.room`. Three facts decide th
 
 The complete Compose and Views code is in "The complete minimal app" below. Copy it.
 
-Self view: the local camera track is `room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack`. Render it the same way and call `renderer.setMirror(true)`. The camera is the front camera; there is no function to switch to the back camera in this version.
+Self view: the local camera track is `room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack`. Render it the same way and call `renderer.setMirror(true)` (`false` when `engine.cameraFacing` is `BACK`). The front camera is the default. To use the back camera, call `engine.setCameraFacing(CallEngine.CameraFacing.BACK)` before `join()`. A phone without the chosen camera uses the one it has; `engine.cameraFacing` shows the camera in use once the call is up. The camera is fixed from join to leave: during a call `setCameraFacing` and `switchCamera` do nothing and return `false`, so do not put a switch-camera button on the call screen.
 
 Headphones: recommend them on the join screen and show a hint while `engine.headphonesConnected` is false. On the loudspeaker the recording contains the other side's voice and is labelled `bleed`. There is no audio output picker in this version: playback follows Android's media route (loudspeaker, wired headphones or Bluetooth headphones).
 
@@ -362,7 +362,7 @@ For a two-person test, install the app on a second phone and join with the same 
 ## Checklist (tick every line before you hand off)
 
 - [ ] `settings.gradle.kts` lists `google()`, `mavenCentral()`, JitPack and the CrowdPlay Maven repository.
-- [ ] The only CrowdPlay or LiveKit dependency is `ai.crowdplay:crowdplaysdk:0.1.0-beta.1`. No `io.livekit` line anywhere in the build files.
+- [ ] The only CrowdPlay or LiveKit dependency is `ai.crowdplay:crowdplaysdk:0.1.0-beta.2`. No `io.livekit` line anywhere in the build files.
 - [ ] `minSdk` is 29 or higher and `compileSdk` is 34 or higher.
 - [ ] `CrowdPlay.configure` is called in `Application.onCreate`, with `https://dashboard.crowdplay.ai` and the builder's real app key, and the `Application` class is named in the manifest.
 - [ ] There is exactly one `CallEngine`, held by the `Application`.
@@ -381,7 +381,7 @@ For a two-person test, install the app on a second phone and join with the same 
 
 ## The complete minimal app (Compose)
 
-`MyApp.kt` is in step 3. This is `MainActivity.kt`: join form, permissions, the SDK's consent screen, the call screen with remote video tiles, mute, camera and leave. Copy it as written: it was compiled against `0.1.0-beta.1`.
+`MyApp.kt` is in step 3. This is `MainActivity.kt`: join form, permissions, the SDK's consent screen, the call screen with remote video tiles, mute, camera and leave. Copy it as written: it was compiled against `0.1.0-beta.2`.
 
 ```kotlin
 package com.example.myapp
@@ -576,7 +576,7 @@ fun UploadLine(engine: CallEngine) {
 
 ## The same with Views
 
-No Compose: one Activity with one remote video tile, built in code. It needs `androidx.activity` and `androidx.lifecycle:lifecycle-runtime-ktx`. It was compiled against `0.1.0-beta.1` too. `MyApp` and `callPermissions()` are the ones above.
+No Compose: one Activity with one remote video tile, built in code. It needs `androidx.activity` and `androidx.lifecycle:lifecycle-runtime-ktx`. It was compiled against `0.1.0-beta.2` too. `MyApp` and `callPermissions()` are the ones above.
 
 ```kotlin
 package com.example.myapp
@@ -854,13 +854,13 @@ A key sees only its own app's sessions. Recordings never leave CrowdPlay's stora
 - Reading only `engine.latestCaption` to build a transcript. Lines that arrive close together are lost. Collect `engine.captions`.
 - Asking for permissions after `join()`, or not at all. The join fails, or the recording is silently audio only.
 - A Join button that does nothing when the microphone permission is denied. Show a message, as the samples do.
-- Expecting the camera toggle to work before a call, or every call to start unmuted. The camera functions act only during a call with video; the mute state stays with the engine between calls.
+- Expecting the camera toggle to work before a call, or every call to start unmuted. `setCameraEnabled` and `toggleCamera` act only during a call with video. `setCameraFacing` and `switchCamera` are the opposite: they act only outside a call. The mute state stays with the engine between calls.
 - An `http://` server URL or an empty app key. `configure()` throws at launch.
 - Testing only on an emulator.
 
 ## Facts, limits, troubleshooting
 
-- What is recorded: audio as uncompressed 48 kHz mono WAV in a 24-bit container, in 30-second segments; video at 1920x1080, 30 fps, HEVC at about 14 Mbps (H.264 on a phone with no HEVC encoder), in 30-second MP4 segments, front camera. On a phone whose front camera does not offer 1920x1080, the video is the largest size it offers below that. On a phone whose encoder cannot reach 14 Mbps, the bitrate is the encoder's own ceiling. The video file has no audio track.
+- What is recorded: audio as uncompressed 48 kHz mono WAV in a 24-bit container, in 30-second segments; video at 1920x1080, 30 fps, HEVC at about 14 Mbps (H.264 on a phone with no HEVC encoder), in 30-second MP4 segments, from the front camera unless the back one was chosen before `join()`. When that camera does not offer 1920x1080, the video is the largest size it offers below that. On a phone whose encoder cannot reach 14 Mbps, the bitrate is the encoder's own ceiling. The video file has no audio track.
 - Bit depth, honestly: the WAV container is always 24-bit, but the real depth depends on the phone's microphone hardware. Some phones deliver 16-bit audio inside the 24-bit file (the Galaxy A17 does). The SDK measures the depth and writes it into every recording, so the delivered data states it. Do not promise users "24-bit audio".
 - Raw audio: the recording is taken before any of the call's processing. The SDK asks Android for its unprocessed microphone source where the phone offers one and for the voice recognition source otherwise, and writes which one was used into the recording.
 - One microphone owner: during a call the SDK holds the microphone. Android gives the microphone to one client at full quality, so an `AudioRecord`, a `MediaRecorder` or a `SpeechRecognizer` opened by the app during a call silences or degrades the recording (rule 3).
@@ -887,17 +887,17 @@ A key sees only its own app's sessions. Recordings never leave CrowdPlay's stora
 - Gradle: "Could not find com.github.davidliu:audioswitch": JitPack is missing from the repositories (step 1).
 - Gradle: a manifest merger error about `minSdkVersion`: the app's `minSdk` is below 29.
 - Gradle: duplicate classes or version conflicts that mention `io.livekit` or `livekit.org.webrtc`: the app added its own LiveKit. Remove it (rule 1).
-- Not in this version: React Native on Android, back camera, an audio output picker, joining from the background.
+- Not in this version: an audio output picker, joining from the background.
 
 To check alignment yourself: put two phones side by side, clap two or three times at the start of a call and again at the end, then separate. The claps are the shared sound that proves the delivered tracks line up, at the start and after drift has had time to show.
 
-## API reference (package `ai.crowdplay.sdk`, the public surface of 0.1.0-beta.1)
+## API reference (package `ai.crowdplay.sdk`, the public surface of 0.1.0-beta.2)
 
 Declarations without bodies, for reading. This block is a summary, not a file to compile.
 
 ```text
 object CrowdPlay {
-    const val VERSION = "0.1.0-beta.1"
+    const val VERSION = "0.1.0-beta.2"
     val configuration: CrowdPlayConfiguration?                    // null until configure()
     @JvmStatic fun configure(context: Context, configuration: CrowdPlayConfiguration)   // throws IllegalArgumentException: not https, or blank key
     @JvmStatic fun warmUp()                                       // never throws; does nothing before configure()
@@ -929,9 +929,15 @@ data class CrowdPlayAgentOptions(val voice: String? = null, val systemPrompt: St
 
 object CrowdPlayConsent {
     const val TEXT: String        // the consent sentence, shown exactly
+    val TEXT_SHA256: String       // hex SHA-256 of TEXT
     const val TERMS_URL: String   // the Terms of Use and Privacy Notice
     @JvmStatic fun intent(context: Context): Intent                               // the SDK's consent screen
     @JvmStatic fun recordFrom(resultCode: Int, data: Intent?): ConsentRecord?     // null when the person backed out
+}
+object CrowdPlayPreflight {
+    @JvmStatic fun freeDiskBytes(context: Context): Long?
+    @JvmStatic fun headphonesConnected(context: Context): Boolean
+    @JvmStatic fun requiredPermissions(audioOnly: Boolean = false, sdkInt: Int = Build.VERSION.SDK_INT): List<String>
 }
 class ConsentRecord @JvmOverloads constructor(givenAt: Date, text: String = CrowdPlayConsent.TEXT)   // givenAt is required; leave `text` at its default
 class CrowdPlayConsentActivity : Activity() {
@@ -945,6 +951,7 @@ class CallEngine(context: Context) {
         data object Connected : Phase()
         data class Failed(val message: String) : Phase()
     }
+    enum class CameraFacing { FRONT, BACK }
     data class RecordingSnapshot(val seconds: Double, val segmentsClosed: Int, val droppedSamples: Long, val inputLevelDbfs: Double,
         val inputSilent: Boolean, val audioStalled: Boolean, val fullScaleSamples: Long, val runs: Int, val isVideoRecording: Boolean)
     data class Caption(val role: String, val text: String, val receivedAtMs: Long)
@@ -954,11 +961,17 @@ class CallEngine(context: Context) {
     val phase: StateFlow<Phase>
     val isMicMuted: StateFlow<Boolean>
     val isCameraEnabled: StateFlow<Boolean>
+    val cameraFacing: StateFlow<CameraFacing>
     val isRecording: StateFlow<Boolean>
     val recordingStartError: StateFlow<String?>
     val storageWarning: StateFlow<String?>
     val headphonesConnected: StateFlow<Boolean>
+    val crossTalkRisk: StateFlow<Boolean>
     val currentOutputName: StateFlow<String>
+    val detectedOutputs: StateFlow<List<String>>
+    val meetingId: StateFlow<String?>
+    val participantId: StateFlow<String?>
+    val uploadsOnWiFi: StateFlow<Boolean>
     val lastRecordingSummary: StateFlow<String?>
     val uploads: StateFlow<List<UploadProgress>>
     val latestCaption: StateFlow<Caption?>
@@ -976,6 +989,9 @@ class CallEngine(context: Context) {
     fun toggleMute()
     fun setCameraEnabled(enabled: Boolean)
     fun toggleCamera()
+    fun setCameraFacing(facing: CameraFacing): Boolean                  // before join(); false during a call
+    fun switchCamera(): Boolean                                        // before join(); false during a call
+    fun refreshRouteInfo()
     fun retryUploads()
     fun recordingSnapshot(): RecordingSnapshot?
     fun voiceActivity(): VoiceActivity
@@ -1004,13 +1020,20 @@ data class UploadProgress(
 
 class AgentAudioFrame(val pcm: ShortArray, val sampleRate: Int, val frameSize: Int, val seq: Long, val hostTimeNs: Long, val discontinuity: Boolean)
 
+class CrowdPlayVideoView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : FrameLayout(context, attrs) {
+    @JvmOverloads fun bind(room: Room?, track: VideoTrack?, mirror: Boolean = false)
+    fun release()
+}
+
 class CrowdPlayVoiceView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     enum class Phase { CONNECTING, SPEAKING, LISTENING, IDLE }
+    enum class Variant { ORB, BARS, HALO }
     var engine: CallEngine?           // the call to follow
+    var variant: Variant              // ORB (default), BARS, or HALO
     var agentColor: Int
     var listeningColor: Int
     var idleColor: Int
-    val phase: Phase                  // what the orb shows right now
+    val phase: Phase                  // what the visual shows right now
 }
 
 object ConsumerTerms {                // the Terms of Use and Privacy Notice shipped in this SDK

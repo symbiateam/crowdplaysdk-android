@@ -38,7 +38,7 @@ android {
 }
 
 dependencies {
-    implementation("ai.crowdplay:crowdplaysdk:0.1.0-beta.1")
+    implementation("ai.crowdplay:crowdplaysdk:0.1.0-beta.2")
 }
 ```
 
@@ -389,7 +389,8 @@ engine.toggleCamera()              // or engine.setCameraEnabled(false)
 - Mute applies to the call and to the recording. While muted, the recording holds exact silence.
 - A mute set before `join` holds: the call starts muted. Mute changes are applied in the order you make them, and the last one wins.
 - The mute state stays with the engine between calls. After a call that ended muted, the next call starts muted unless you call `setMicMuted(false)` first.
-- Camera off applies to the call and to the recording. The video file pauses while the camera is off. The camera functions work only during a call with video, and every call starts with the camera on.
+- Camera off applies to the call and to the recording. The video file pauses while the camera is off. `toggleCamera` and `setCameraEnabled` work only during a call with video, and every call starts with the camera on.
+- Front or back camera: choose before `join` with `engine.setCameraFacing(CallEngine.CameraFacing.BACK)`; the front camera is the default. The choice is fixed from join to leave: during a call `setCameraFacing` and `switchCamera` return `false`.
 - Show the current state from `engine.isMicMuted` and `engine.isCameraEnabled`.
 
 Always use these functions. Muting through LiveKit directly would silence the call but not the recording.
